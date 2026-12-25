@@ -4,7 +4,7 @@
 Answers on 127.0.0.1:53, UDP and (per mode) TCP, with replies built to drive one
 code path in dig each: the TC=1 -> TCP fallback, forged and torn TCP replies,
 slow-drip TCP, malformed rdata, EDNS edge cases. Port 53 needs
-CAP_NET_BIND_SERVICE, so run it inside `unshare -rn` (see net.sh), never as root.
+CAP_NET_BIND_SERVICE, so run it inside a network namespace, as net.sh does.
 
     fake_dns.py MODE LOGFILE
 
@@ -29,11 +29,14 @@ Modes:
   tc_wrongid      UDP as tc_ok.  TCP: wrong ID, 6.6.6.6
   tc_noqr         UDP as tc_ok.  TCP: QR clear, 6.6.6.6
   tc_partial      UDP as tc_ok.  TCP: all but the last 5 bytes, then close
+  tc_reset        UDP as tc_ok.  TCP: all but the last 5 bytes, then a reset
   tc_slow         UDP as tc_ok.  TCP: one byte every 0.9 s
   tc_tcptc        UDP as tc_ok.  TCP: TC=1 set on the TCP reply, 1.2.3.4
   tc_notcp        UDP: TC=1, one TXT "record-1-of-3".  No TCP listener.
   tc_notcp_empty  UDP: TC=1, no records.  No TCP listener.
   tcp_hang        TCP: reads the query, then never answers
+  tcp_full        TCP: listens, but its accept queue is full, so the kernel
+                  drops the SYN and a connect gets no answer at all
 """
 import socket
 import struct
@@ -151,9 +154,11 @@ def tcp_handle(c):
             return
         m = tcp_reply(c, qid, question)
         framed = struct.pack(">H", len(m)) + m
-        if MODE == "tc_partial":
+        if MODE in ("tc_partial", "tc_reset"):
             c.sendall(framed[:-5])
             time.sleep(0.2)
+            if MODE == "tc_reset":      # a zero linger makes close() send a RST
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             return
         if MODE == "tc_slow":
             for b in framed:
@@ -180,8 +185,12 @@ if MODE not in NO_TCP:
     t = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     t.bind(ADDR)
-    t.listen(8)
-    threading.Thread(target=tcp_server, args=(t,), daemon=True).start()
+    if MODE == "tcp_full":
+        t.listen(0)                     # holds one; nothing ever accepts it
+        filler = socket.create_connection(ADDR)
+    else:
+        t.listen(8)
+        threading.Thread(target=tcp_server, args=(t,), daemon=True).start()
 log("ready")
 
 while True:

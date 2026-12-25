@@ -37,18 +37,16 @@
 # 91 hours at the default 5 s). The automatic TC=1 fallback reached it too.
 #
 # Now every operation first re-arms the socket to what is LEFT before one
-# absolute deadline (`_tcp_arm`). taar bounds its own DNS path by a read count
-# because its consumers had no monotonic clock; dig does, so it bounds time.
+# absolute deadline (`_tcp_arm`), as taar's own DNS path does since 0.10.0.
 
-var TCP_EINPROGRESS = 0 - 115;    # how a connect bounded by SO_SNDTIMEO times out
 # Failures that are not kernel errnos. Negative, so `< 0` still means failure,
 # and far from the errno range so they cannot collide with one.
 var TCP_ERR_CLOSED  = 0 - 1001;   # the peer closed mid-message
 var TCP_ERR_FRAME   = 0 - 1002;   # a length prefix of 0, or larger than the buffer
 
-# A send that accepts 0 bytes is "no progress yet". Linux never does it on a
-# blocking socket; AGNOS sock_send#48 does, after ~8 s without ACK progress.
-# One retry, then give up — taar 0.6.2's cap, for the same reason.
+# A send that accepts 0 bytes is "no progress yet". taar answers it on neither
+# arm while a timeout is set, and _tcp_arm always sets one; through 0.6.2 its
+# AGNOS arm did, after ~8 s without ACK progress. One retry, then give up.
 var TCP_MAX_ZERO_SENDS = 1;
 
 # Arm the socket's connect/send/recv timeout to the time left before
@@ -107,7 +105,9 @@ fn tcp_send_all(fd, buf, len, deadline_us): i64 {
 #
 # A clean close (recv 0) mid-message means the peer gave up on us: a short read,
 # not a finished response. taar tells that apart from a timeout on both arms,
-# which is what lets this loop tell "stalled" from "closed".
+# which is what lets this loop tell "stalled" from "closed". A reset is an errno
+# (-104); through taar 0.9.1 the AGNOS arm answered 0 for one, so it read as
+# closed there.
 fn tcp_read_all(fd, buf, want, deadline_us): i64 {
     var got = 0;
     while (got < want) {
@@ -125,7 +125,9 @@ fn tcp_read_all(fd, buf, want, deadline_us): i64 {
 # Ask `server_addr` over TCP-53, all of it (connect, send, both reads) inside
 # `timeout_s`. Returns the response length in `rbuf`, or a negative value:
 # PLATFORM_ERR_TIMEOUT, TCP_ERR_CLOSED, TCP_ERR_FRAME, or the kernel's errno
-# (-ECONNREFUSED and friends) so the caller can say what went wrong.
+# (-ECONNREFUSED and friends) so the caller can say what went wrong. On AGNOS a
+# connect that fails before the deadline is a bare -1, refused or not: the kernel
+# does not say why, and it gives up after ~8 s however long `timeout_s` is.
 #
 # The declared response length is checked against the caller's buffer and
 # REFUSED outright if it does not fit, rather than truncated: a truncated DNS
@@ -136,21 +138,17 @@ fn tcp_query(server_addr, qbuf, qlen, rbuf, rmax, timeout_s): i64 {
     var fd = taar_tcp_open();
     if (fd < 0) { return fd; }
     var a = _tcp_arm(fd, deadline);
-    if (a < 0) { taar_sock_close(fd); return a; }
+    if (a < 0) { taar_tcp_close(fd); return a; }
     var c = taar_tcp_connect(fd, server_addr, DNS_PORT);
-    if (c < 0) {
-        taar_sock_close(fd);
-        if (c == TCP_EINPROGRESS) { return PLATFORM_ERR_TIMEOUT; }
-        return c;
-    }
+    if (c < 0) { taar_tcp_close(fd); return c; }
 
     var framed = alloc(qlen + 2);
     var flen = tcp_frame(qbuf, qlen, framed);
     var s = tcp_send_all(fd, framed, flen, deadline);
-    if (s < 0) { taar_sock_close(fd); return s; }
+    if (s < 0) { taar_tcp_close(fd); return s; }
 
     var r = tcp_read_frame(fd, rbuf, rmax, deadline);
-    taar_sock_close(fd);
+    taar_tcp_close(fd);
     return r;
 }
 

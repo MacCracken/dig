@@ -9,13 +9,18 @@
 # against tests/integration/fake_dns.py, which serves crafted replies on
 # 127.0.0.1:53, and checks what dig printed and how it exited.
 #
-# Port 53 needs CAP_NET_BIND_SERVICE, so every case runs in its own
-# `unshare -rnm`: a private user + network + mount namespace where we hold the
-# capability, loopback is ours, and /etc/resolv.conf can be bind-mounted over
-# for the discovery cases. No root; nothing on the host changes.
+# Port 53 needs CAP_NET_BIND_SERVICE, so every case runs in its own network +
+# mount namespace, where we hold the capability, loopback is ours, and
+# /etc/resolv.conf can be bind-mounted over for the discovery cases. Nothing on
+# the host changes. The namespace comes from `unshare -rnm`, which needs no root,
+# or from `sudo -n unshare -nm` where the host refuses unprivileged user
+# namespaces, as GitHub's Ubuntu runners do through AppArmor.
 #
 #   tests/integration/net.sh            # builds its own binary from this checkout
+#   tests/integration/net.sh --aarch64  # the same for aarch64, run by qemu-aarch64
 #   tests/integration/net.sh <binary>   # or tests one you built
+#
+# Exit: 0 all passed, 1 a check or the build failed, 2 no namespace to run in.
 #
 # Needs python3 and iproute2's `ip`. Each case runs under `timeout`, so a
 # regression that hangs fails in a minute instead of stalling the run.
@@ -26,34 +31,53 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 CASE_TIMEOUT=60
 
-if [ $# -ge 1 ]; then
-    BIN="$(realpath "$1")"
-else
-    BIN="$WORK/dig"
-    if ! (cd "$ROOT" && cyrius build src/main.cyr "$BIN") >"$WORK/build.log" 2>&1; then
+build() { # build [FLAG] OUT
+    if ! (cd "$ROOT" && cyrius build ${2:+"$1"} src/main.cyr "${2:-$1}") >"$WORK/build.log" 2>&1; then
         cat "$WORK/build.log"; echo "build failed"; exit 1
     fi
-fi
+}
+case "${1:-}" in
+"")
+    BIN="$WORK/dig"
+    build "$BIN" ;;
+--aarch64)
+    QEMU="$(command -v qemu-aarch64)" || { echo "--aarch64 needs qemu-aarch64 on PATH" >&2; exit 1; }
+    BIN="$WORK/dig"
+    build --aarch64 "$BIN.elf"
+    # A wrapper, so every case runs it as it runs a native binary; exec keeps the
+    # pid the one that is signalled.
+    printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$QEMU" "$BIN.elf" >"$BIN"
+    chmod +x "$BIN" ;;
+*)
+    BIN="$(realpath "$1")" ;;
+esac
 
-if ! unshare -rnm true 2>/dev/null; then
-    echo "unshare -rnm is not permitted here; the integration cases cannot run" >&2
+if unshare -rnm true 2>/dev/null; then
+    NS=(unshare -rnm)
+elif sudo -n unshare -nm true 2>/dev/null; then
+    NS=(sudo -n unshare -nm)
+else
+    echo "neither unshare -rnm nor sudo -n unshare -nm is permitted here; the integration cases cannot run" >&2
     exit 2
 fi
 
 OUT="$WORK/out"; ERR="$WORK/err"; SRVLOG="$WORK/srv.log"; MSF="$WORK/ms"; COMB="$WORK/comb"
-export BIN OUT ERR SRVLOG MSF COMB
 RC=0; MS=0; RESOLV=""
 
 # run MODE DIG-ARGS...   One case: start fake_dns.py in MODE (or no server at
 # all for MODE=down), run dig, and record RC, MS, stdout, stderr and the
 # server's query log. STOPCONT=1 stops dig for 0.5 s one second in. RESOLV=file
 # bind-mounts that file over /etc/resolv.conf first. COMBINED=1 runs dig a second
-# time into one 2>&1 stream, $COMB, to check the two streams' ORDER.
+# time into one 2>&1 stream, $COMB, to check the two streams' ORDER. NOPROC=1
+# hides /proc first. CLOSED=1 gives dig a stdout whose reader has already gone;
+# a death by signal N is then RC 256 - N.
 run() {
     local mode="$1"; shift
     : > "$SRVLOG"; : > "$OUT"; : > "$ERR"; : > "$COMB"; echo 0 > "$MSF"
-    MODE="$mode" STOPCONT="${STOPCONT:-0}" COMBINED="${COMBINED:-0}" RESOLV="$RESOLV" FAKE="$HERE/fake_dns.py" \
-    timeout "$CASE_TIMEOUT" unshare -rnm bash -c '
+    # The variables go through `env`: sudo passes none of the caller's.
+    timeout "$CASE_TIMEOUT" "${NS[@]}" env MODE="$mode" STOPCONT="${STOPCONT:-0}" COMBINED="${COMBINED:-0}" \
+        NOPROC="${NOPROC:-0}" CLOSED="${CLOSED:-0}" RESOLV="$RESOLV" FAKE="$HERE/fake_dns.py" \
+        BIN="$BIN" OUT="$OUT" ERR="$ERR" SRVLOG="$SRVLOG" MSF="$MSF" COMB="$COMB" bash -c '
         ip link set lo up || exit 3
         if [ -n "$RESOLV" ]; then mount --bind "$RESOLV" /etc/resolv.conf || exit 4; fi
         if [ "$MODE" != down ]; then
@@ -61,8 +85,17 @@ run() {
             srv=$!
             for _ in $(seq 100); do grep -q "^ready" "$SRVLOG" 2>/dev/null && break; sleep 0.02; done
         fi
+        if [ "$NOPROC" = 1 ]; then mount -t tmpfs none /proc || exit 5; fi
         s=$(date +%s%N)
-        "$BIN" "$@" >"$OUT" 2>"$ERR" &
+        if [ "$CLOSED" = 1 ]; then
+            python3 -I -c "
+import os, subprocess, sys
+r, w = os.pipe()
+os.close(r)
+sys.exit(subprocess.call(sys.argv[1:], stdout=w) & 255)" "$BIN" "$@" 2>"$ERR" &
+        else
+            "$BIN" "$@" >"$OUT" 2>"$ERR" &
+        fi
         dig=$!
         if [ "$STOPCONT" = 1 ]; then
             sleep 1; kill -STOP $dig; sleep 0.5; kill -CONT $dig
@@ -128,6 +161,11 @@ expect "  reported as refused, not timed out"         err_has "connection refuse
 expect "  without waiting out the timeout"            ms_under 1000
 run down $S +tcp
 expect "refused TCP port reported as refused"         err_has "connection refused"
+run tcp_full $S +tcp +timeout=1
+expect "unanswered TCP connect ends at +timeout"      ms_under 3000
+expect "  having waited for it"                       ms_over 900
+expect "  reported as timed out, not as an errno"     err_has "connection timed out"
+expect "  exit 9"                                     rc_is 9
 # +retry=0 (one try) rather than +tries=1: 0.5.1 did not know +tries, ignored
 # it, ran three tries, and so passed this check for the wrong reason.
 STOPCONT=1 run silent $S +timeout=3 +retry=0
@@ -150,8 +188,13 @@ for m in tc_wrongq tc_wrongid tc_noqr; do
     expect "  and the run fails, exit 9"              rc_is 9
 done
 run tc_partial $S +tcp +short
-expect "torn TCP stream: exit 9, nothing printed"     out_is ""
+expect "torn TCP stream: exit 9"                      rc_is 9
+expect "  nothing printed"                            out_is ""
 expect "  reported as end of file"                    err_has "end of file"
+run tc_reset $S +tcp +short
+expect "TCP reset during the reply: exit 9"           rc_is 9
+expect "  nothing printed"                            out_is ""
+expect "  reported as a reset, not as end of file"    err_has "connection reset"
 run tc_slow $S +tcp +timeout=1 +short
 expect "slow-drip TCP bounded by +timeout"            ms_under 3000
 expect "  and fails, exit 9"                          rc_is 9
@@ -207,6 +250,18 @@ run ok $S +bogus$'\e[2J'
 expect "  nor does an invalid-option error"           no_esc
 expect "  which is a usage error, exit 1"             rc_is 1
 
+run ok @010.1.1.1 example.com
+expect "a leading zero in @server: usage error"       rc_is 1
+expect "  naming the token"                           err_has "bad server '@010.1.1.1'"
+expect "  and nothing is sent"                        queries udp 0
+
+echo "=== the process around dig"
+NOPROC=1 run ok $S +short
+expect "argv is read without /proc"                   out_is "1.2.3.4"
+CLOSED=1 run ok $S +short
+expect "a closed stdout does not kill dig"            rc_is 0
+NOPROC=0; CLOSED=0
+
 echo "=== resolv.conf discovery"
 RESOLV="$WORK/rc.good"; printf 'nameserver 127.0.0.1\n' >"$RESOLV"
 run ok example.com +short
@@ -216,6 +271,12 @@ run ok example.com +short
 expect "IPv6-only resolv.conf fails closed, exit 9"   rc_is 9
 expect "  says why"                                   err_has "no usable nameserver"
 expect "  and sends nothing anywhere"                 queries udp 0
+RESOLV="$WORK/rc.zero"; printf 'nameserver 127.0.0.01\n' >"$RESOLV"
+run ok example.com +short
+expect "a leading-zero nameserver fails closed too"   rc_is 9
+RESOLV="$WORK/rc.zero2"; printf 'nameserver 127.0.0.09\nnameserver 127.0.0.1\n' >"$RESOLV"
+run ok example.com +short
+expect "  and the line after it is used"              out_is "1.2.3.4"
 # `nameserver 127.0.0.12` with its final `2` at byte 16384: a read capped at
 # 16 KiB used to see `127.0.0.1`, a different valid address, and query it.
 RESOLV="$WORK/rc.cut"

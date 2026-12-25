@@ -9,7 +9,7 @@
 #
 # ARCH CORRECTNESS (0.3.7). Through 0.3.6 this file carried its own private
 # `_LX_SYS_*` syscall-number table hardcoded to **x86_64**, while src/platform.cyr
-# dispatches every non-AGNOS target here — including `--aarch64`, which the
+# dispatched every non-AGNOS target here — including `--aarch64`, which the
 # toolchain builds without complaint. The numbers differ completely between the
 # two ABIs, so an aarch64 build called the wrong kernel entry every time:
 # read 0 is io_setup, close 3 is io_submit, and nanosleep **35 is unlinkat**,
@@ -36,7 +36,7 @@ var _LX_O_RDONLY        = 0;
 
 # -EAGAIN. What SO_RCVTIMEO yields from recvfrom(2) when the deadline expires —
 # named so callers need one check, not one per backend. Mirrors the AGNOS arm's
-# timeout return and taar's _TAAR_ERR_TIMEOUT, which is the same value.
+# timeout return and taar's TAAR_ERR_TIMEOUT, which is the same value.
 var PLATFORM_ERR_TIMEOUT = 0 - 11;
 
 # Open a UDP socket suitable for DNS (port 53). Returns fd >= 0 on success,
@@ -70,7 +70,7 @@ fn platform_set_recv_timeout_ms(fd, timeout_ms): i64 {
 }
 
 # Fill a 16-byte sockaddr_in for the given packed IPv4 (host-byte-order, high
-# byte = first octet — matches ipv4_parse output) and port. The port is written
+# byte = first octet — matches taar_ipv4_parse output) and port. The port is written
 # big-endian (network byte order, RFC 793 §3.1).
 fn _lx_fill_sockaddr(sa, packed_addr, port): i64 {
     memset(sa, 0, 16);

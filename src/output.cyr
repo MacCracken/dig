@@ -31,10 +31,10 @@ var _DIG_VERSION_STR = CYRIUS_PKG_VERSION;
 #
 # The stderr rule is what keeps the two streams in the order they were
 # written: a warning printed between two answer lines still lands between them
-# in `2>&1`. The buffer is allocated on first use, so a run that prints nothing
-# to stdout costs nothing.
-var _OUT_CAP = 4096;
-var _out_b = 0;
+# in `2>&1`. The buffer is static since 0.6.0: it was a heap block kept in a
+# global, which a heap that is reset would have handed to another caller too.
+const _OUT_CAP = 4096;
+var _out_b: u8[_OUT_CAP];
 var _out_n = 0;
 
 # write(2) all `n` bytes to `fd`, retrying EINTR and short writes. Output
@@ -54,7 +54,7 @@ fn _out_write_all(fd, p, n): i64 {
 # Write out whatever stdout holds. Called before any stderr write and at exit.
 fn _out_flush(): i64 {
     if (_out_n > 0) {
-        _out_write_all(1, _out_b, _out_n);
+        _out_write_all(1, &_out_b, _out_n);
         _out_n = 0;
     }
     return 0;
@@ -63,12 +63,11 @@ fn _out_flush(): i64 {
 # Append `n` bytes to stdout. A piece larger than the buffer goes straight out,
 # after what is already buffered.
 fn _out_write(p, n): i64 {
-    if (_out_b == 0) { _out_b = alloc(_OUT_CAP); }
     if (_out_n + n > _OUT_CAP) {
         _out_flush();
         if (n > _OUT_CAP) { return _out_write_all(1, p, n); }
     }
-    memcpy(_out_b + _out_n, p, n);
+    memcpy(&_out_b + _out_n, p, n);
     _out_n = _out_n + n;
     return 0;
 }
@@ -348,7 +347,7 @@ fn _aaaa_to_buf(dst, msg, rdoff): i64 {
                 | (load8(msg + rdoff + 13) << 16)
                 | (load8(msg + rdoff + 14) << 8)
                 |  load8(msg + rdoff + 15);
-                o = o + ipv4_format_to_buf(packed, dst + o);
+                o = o + taar_ipv4_format_to_buf(packed, dst + o);
                 i = 8;
             } else {
                 o = o + fmt_hex_buf(load16(&w + i * 2), dst + o);
@@ -445,7 +444,7 @@ fn output_print_rdata(msg, msg_len, rr, next_off): i64 {
     if (t == DNS_TYPE_A) {
         if (rdlen != 4) { return 0 - 1; }
         var buf[16];
-        var n = ipv4_format_to_buf(_dns_load_u32(msg, rdoff), &buf);
+        var n = taar_ipv4_format_to_buf(_dns_load_u32(msg, rdoff), &buf);
         _out_write(&buf, n);
         return 0;
     }
@@ -605,7 +604,7 @@ fn output_print_footer(query_us, server_addr, tcp_used): i64 {
     # 0x3800000000000001 and every TCP query reported `proto: udp`. It was filed
     # as a stack-slot miscompile with no reproduction; the 0.5.2 audit found the
     # real cause, a stdlib bug fixed at cyrius 6.6.18 (CYRIUS-2026-0028): the
-    # old fmt_int_buf always wrote 24 bytes, so ipv4_format_to_buf's first
+    # old fmt_int_buf always wrote 24 bytes, so the address formatter's first
     # octet put its digit at buf+23, byte 7 of the next stack slot. The order
     # here is harmless and kept; the A arm's `var buf[16]` was overrun the same
     # way on every record at pins before 6.6.18.
@@ -616,7 +615,7 @@ fn output_print_footer(query_us, server_addr, tcp_used): i64 {
     _out_int((query_us + 500) / 1000);   # us → ms, half-up
     _out_puts(" ms · server: ");
     var buf[16];
-    var n = ipv4_format_to_buf(server_addr, &buf);
+    var n = taar_ipv4_format_to_buf(server_addr, &buf);
     _out_write(&buf, n);
     _out_puts(" · proto: ");
     _out_puts(proto);

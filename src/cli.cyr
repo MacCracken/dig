@@ -113,7 +113,7 @@ fn dig_cli_tcp(r):        i64 { return load64(r + 48); }
 # retrying over TCP, else 0.
 fn dig_cli_ignore_tc(r):  i64 { return load64(r + 72); }
 # The @server address in packed ip4() form (first octet in the high byte), or 0
-# if none was given. Already validated as a dotted quad by `ipv4_parse`.
+# if none was given. Already validated as a dotted quad by `taar_ipv4_parse`.
 fn dig_cli_server_addr(r):i64 { return load64(r + 80); }
 # 1 if an `@server` was given at all, else 0. Presence needs its own flag
 # because 0 is a LEGAL parsed address (0.0.0.0) — using the address itself as
@@ -347,7 +347,7 @@ fn dig_cli_parse_argv(reg, ac, av): i64 {
         }
         if (c0 == 64) {        # '@' — server override
             store64(reg + 8, tok);
-            var addr = ipv4_parse(tok + 1);
+            var addr = taar_ipv4_parse(tok + 1);
             if (addr < 0) { return _dig_err(reg, DIG_CLI_ERR_BAD_SERVER, tok); }
             store64(reg + 80, addr);
             store64(reg + 88, 1);         # server_seen — see dig_cli_server_seen

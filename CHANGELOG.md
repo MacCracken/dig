@@ -4,6 +4,82 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-24
+
+Moves dig to cyrius 6.7.24, taar 0.10.0 and cmdit 1.5.3, and repairs what those releases made
+possible. Some answers change, listed first; that is why this is a minor.
+
+### Changed (scripts may notice)
+
+- **An IPv4 address with a leading zero in an octet is refused.** `@010.1.1.1` is a usage error
+  (`dig: bad server '@010.1.1.1' ...`, exit 1), and a resolv.conf line `nameserver 127.0.0.01`
+  counts as unusable: the next nameserver line is used, and if there is none dig fails closed
+  with exit 9. Through 0.5.2 both were read as decimal, while glibc reads such an octet in a
+  resolv.conf as octal, so the same text could name two different hosts. The change is taar's
+  (0.8.2).
+- **`cyrius build --win` stops with an error** saying dig has no backend for the target, and so
+  does any other target that is neither Linux nor AGNOS. It used to say OK over a binary whose
+  every query failed with `dig: cannot open a socket`.
+- **On AGNOS two failures of a `+tcp` query read differently.** The change is taar's (0.10.0) and
+  needs agnos 1.57.18 or later. The exit code is 9 as before, and on Linux both print what they
+  printed.
+  - A connect that nobody answers ends at `+timeout` and prints `connection timed out`. 0.5.2
+    waited for the kernel's own limit of about 8 s, whatever `+timeout` said, and printed
+    `error -1`. That limit still stands, so a `+timeout` above it ends there, with `error -1`.
+    The TCP retry after a truncated reply is bounded the same way; its warning is unchanged.
+  - A connection that is reset during the reply prints `connection reset`. 0.5.2 printed
+    `end of file`.
+
+  Both versions were run on agnos 1.58.2 under QEMU: with `+timeout=2` the unanswered connect
+  took 8.1 s in 0.5.2 and takes 2.1 s now. By taar's changelog a send that gets no
+  acknowledgement is bounded by `+timeout` too, where it took about 8 s; that case was not run.
+
+### Fixed
+
+- **dig runs where `/proc` is not mounted** (a chroot, a sandbox). It answered
+  `dig: could not read the full command line`, exit 1, to every invocation. cyrius 6.7.21 and
+  cmdit 1.5.2 read argv without `/proc`. This was finding D7 of the 0.5.2 audit.
+- **The stdout buffer no longer lives on the heap.** It was allocated on the first write and kept
+  in a global, so after a heap reset the next output went into memory another caller owned. dig
+  itself resets no heap, so no released dig did this; the test suite does, and showed it.
+
+### Changed
+
+- taar's TCP sender raises no signal since 0.9.0, so finding D8 of the 0.5.2 audit is closed at
+  its source. dig still ignores SIGPIPE, now for the case that is left: a stdout whose reader has
+  gone.
+- A TCP connect that ends at `+timeout` arrives as taar's timeout, so the errno dig carried for
+  it (-115) is gone. On Linux dig prints what it printed; AGNOS is above.
+- Calls use taar's current names (`taar_ipv4_parse`, `taar_ipv4_format_to_buf`,
+  `taar_tcp_close`); the old ones are deprecated and leave at taar 1.0.0.
+- The name buffer's size is derived from the RFC 1035 name limit. It was a second literal, because
+  an array size could not be an expression.
+- Built at 6.7.24 the binaries are smaller: x86_64 103,032 to 78,776 bytes, AGNOS 107,608 to
+  78,656, aarch64 340,520 to 332,736. The toolchain and the two dependencies account for all but
+  24 bytes of each. None of the ten benchmarks is slower: the minimum of six alternating runs,
+  on a busy machine, is 7 to 45 % below 0.5.2's at 6.7.18.
+
+### CI
+
+- **The network-path cases run now.** GitHub's runners refuse unprivileged user namespaces, and a
+  probe step answered that by skipping `tests/integration/net.sh` with a warning, so the job was
+  green without having run it. The script falls back to `sudo unshare`, and the job fails if
+  neither works.
+- CI builds the AGNOS and aarch64 targets, runs the unit suite and the network cases on the
+  aarch64 build under qemu, and checks that `--win` is refused. Until now it compiled for host
+  x86_64 only.
+- The toolchain installer is downloaded, then run, in all three jobs. In `curl | sh` a failed
+  download is an empty script, which succeeds.
+
+### Tests
+
+- 414 assertions (was 400) and 83 network-path checks (was 68). New: an unanswered TCP connect
+  ends at `+timeout`, a TCP connection reset during the reply is reported as one, a write to a
+  closed TCP peer is an error and not a signal, a closed stdout, no `/proc`, leading zeros (in
+  `@server`, in resolv.conf and in the parser itself), and the stdout buffer across a heap reset.
+  The torn-stream case now checks its exit code, which only its label did. `net.sh --aarch64` runs
+  every case on the aarch64 build.
+
 ## [0.5.2] - 2026-11-09
 
 **A P(-1) audit, with its repairs.** Five independent reviewers each took one lens over 0.5.1

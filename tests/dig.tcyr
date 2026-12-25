@@ -19,30 +19,36 @@ include "src/query.cyr"
 include "src/tcp.cyr"
 
 # === IPv4 parser ===
-# The one thing coupling DNS_NAME_BUF_LEN to DNS_MAX_NAME_LEN. cyrius cannot
-# take an expression as an array size, so the derivation lives here or nowhere.
+# The sizes themselves: dns.cyr derives the buffer from the name limit, so only
+# a value from outside (RFC 1035 §2.3.4's 255, plus the NUL) can catch either.
 fn test_name_buf_contract() {
     test_group("name_buf_contract");
     assert_eq(DNS_NAME_BUF_LEN, DNS_MAX_NAME_LEN + 1, "name buffer is exactly max-name + NUL");
+    assert_eq(DNS_NAME_BUF_LEN, 256, "which is 256 bytes");
     return 0;
 }
 
-# ipv4_parse: accepts dotted quads, rejects every malformed shape.
+# taar_ipv4_parse: accepts dotted quads, rejects every malformed shape.
 fn test_ipv4() {
     test_group("ipv4");
-    assert_eq(ipv4_parse("0.0.0.0"),         0x00000000, "ipv4 zeros");
-    assert_eq(ipv4_parse("127.0.0.1"),       0x7F000001, "ipv4 loopback");
-    assert_eq(ipv4_parse("8.8.8.8"),         0x08080808, "ipv4 google");
-    assert_eq(ipv4_parse("192.168.1.1"),     0xC0A80101, "ipv4 gateway");
-    assert_eq(ipv4_parse("255.255.255.255"), 0xFFFFFFFF, "ipv4 broadcast");
+    assert_eq(taar_ipv4_parse("0.0.0.0"),         0x00000000, "ipv4 zeros");
+    assert_eq(taar_ipv4_parse("127.0.0.1"),       0x7F000001, "ipv4 loopback");
+    assert_eq(taar_ipv4_parse("8.8.8.8"),         0x08080808, "ipv4 google");
+    assert_eq(taar_ipv4_parse("192.168.1.1"),     0xC0A80101, "ipv4 gateway");
+    assert_eq(taar_ipv4_parse("255.255.255.255"), 0xFFFFFFFF, "ipv4 broadcast");
 
     # Rejection cases.
-    assert_eq(ipv4_parse("256.0.0.0"),     IPV4_PARSE_FAIL, "ipv4 octet > 255");
-    assert_eq(ipv4_parse("1.2.3"),         IPV4_PARSE_FAIL, "ipv4 only 3 octets");
-    assert_eq(ipv4_parse("1.2.3.4.5"),     IPV4_PARSE_FAIL, "ipv4 5 octets");
-    assert_eq(ipv4_parse("1.2..4"),        IPV4_PARSE_FAIL, "ipv4 empty segment");
-    assert_eq(ipv4_parse(""),              IPV4_PARSE_FAIL, "ipv4 empty string");
-    assert_eq(ipv4_parse("1.2.3.4 "),      IPV4_PARSE_FAIL, "ipv4 trailing space");
+    assert_eq(taar_ipv4_parse("256.0.0.0"),     TAAR_IPV4_PARSE_FAIL, "ipv4 octet > 255");
+    assert_eq(taar_ipv4_parse("1.2.3"),         TAAR_IPV4_PARSE_FAIL, "ipv4 only 3 octets");
+    assert_eq(taar_ipv4_parse("1.2.3.4.5"),     TAAR_IPV4_PARSE_FAIL, "ipv4 5 octets");
+    assert_eq(taar_ipv4_parse("1.2..4"),        TAAR_IPV4_PARSE_FAIL, "ipv4 empty segment");
+    assert_eq(taar_ipv4_parse(""),              TAAR_IPV4_PARSE_FAIL, "ipv4 empty string");
+    assert_eq(taar_ipv4_parse("1.2.3.4 "),      TAAR_IPV4_PARSE_FAIL, "ipv4 trailing space");
+    # 010 is 8 to inet_aton and 10 to a decimal reader, so it names neither
+    # (0.6.0). A lone 0 is an octet.
+    assert_eq(taar_ipv4_parse("010.1.1.1"),     TAAR_IPV4_PARSE_FAIL, "ipv4 leading zero, first octet");
+    assert_eq(taar_ipv4_parse("1.1.1.01"),      TAAR_IPV4_PARSE_FAIL, "ipv4 leading zero, last octet");
+    assert_eq(taar_ipv4_parse("10.0.0.1"),      0x0A000001, "ipv4 a lone 0 is an octet");
     return 0;
 }
 
@@ -478,6 +484,41 @@ fn test_cli_bounds() {
     return 0;
 }
 
+# === stdout buffering owns its memory (0.6.0) ===
+#
+# The buffer used to be a heap block, allocated on the first write and kept in a
+# global. A heap that is reset (an alloc_push scope, alloc_reset) hands the same
+# bytes to its next caller, and every later write then went into that caller's
+# block. Nothing dig runs resets a heap today, so no released dig did this.
+fn test_out_buffer_static() {
+    test_group("out_buffer_static");
+    var scope = arena_allocator(65536);
+    assert_eq(alloc_push(scope), 0, "a scope opens");
+    _cap_reset();
+    _out_puts("first");
+    _cap_is("first", "a write inside the scope is buffered");
+    alloc_pop();
+    reset_via(scope);
+
+    # The scope's memory again, now somebody else's.
+    alloc_push(scope);
+    var theirs = alloc(32768);
+    alloc_pop();
+    memset(theirs, 0x42, 32768);
+    _out_puts("second");
+    _cap_is("second", "and one after the scope's reset");
+    assert_eq(_rx_all(theirs, 32768, 0x42), 1, "without touching memory issued again since");
+
+    # It holds all of _OUT_CAP: filled to the last byte, nothing beside it moves.
+    var fill = alloc(_OUT_CAP);
+    memset(fill, 0x43, _OUT_CAP);
+    _out_write(fill, _OUT_CAP);
+    assert_eq(_out_n, 4096, "a full buffer is not flushed early");
+    assert_eq(_rx_all(&_out_b, 4096, 0x43), 1, "and holds every byte");
+    _cap_reset();
+    return 0;
+}
+
 # === argv echoes are escaped, at any length (0.5.2, terminal injection) ===
 fn test_argv_echo_escaped() {
     test_group("argv_echo_escaped");
@@ -608,6 +649,8 @@ fn test_cli_parity() {
     var r18 = dig_cli_new();
     assert_eq(_cp1(r18, "@1.2.3"), DIG_CLI_ERR_BAD_SERVER, "bad server");
     assert_eq(streq(dig_cli_err_token(r18), "@1.2.3"), 1, "bad server token recorded");
+    var r18z = dig_cli_new();
+    assert_eq(_cp1(r18z, "@010.1.1.1"), DIG_CLI_ERR_BAD_SERVER, "a leading-zero @server is refused, not guessed");
     store64(&av + 16, "b.example");
     var r19 = dig_cli_new();
     assert_eq(dig_cli_parse_argv(r19, 3, &av), DIG_CLI_ERR_BAD_TYPE, "second name refused");
@@ -651,7 +694,7 @@ fn _cap_reset(): i64 { _out_n = 0; return 0; }
 fn _cap_is(want, msg): i64 {
     var n = strlen(want);
     var ok = 0;
-    if (_out_n == n) { if (memeq(_out_b, want, n) == 1) { ok = 1; } }
+    if (_out_n == n) { if (memeq(&_out_b, want, n) == 1) { ok = 1; } }
     assert_eq(ok, 1, msg);
     _out_n = 0;
     return 0;
@@ -955,7 +998,7 @@ fn test_resolv_038() {
 
     # The whitespace guard after the literal. The natural test
     # (`nameservers 1.2.3.4`) passes for the wrong reason — it extracts "s",
-    # which ipv4_parse rejects anyway. This is the discriminating input.
+    # which taar_ipv4_parse rejects anyway. This is the discriminating input.
     var c1 = "nameserver1.2.3.4\n";
     assert_eq(resolv_parse(c1, 18), 0, "nameserver with no separator is not a nameserver line");
 
@@ -965,7 +1008,7 @@ fn test_resolv_038() {
     var c2 = "nameserver 0.0.0.0\nnameserver 192.168.1.1\n";
     assert_eq(resolv_parse(c2, 42), 0xC0A80101, "0.0.0.0 is skipped, scan continues");
 
-    # CRLF. Without the CR break the token is "1.1.1.1\r", which ipv4_parse
+    # CRLF. Without the CR break the token is "1.1.1.1\r", which taar_ipv4_parse
     # rejects, and discovery silently fell through to 8.8.8.8.
     var c3 = "nameserver 1.1.1.1\r\n";
     assert_eq(resolv_parse(c3, 20), 0x01010101, "CRLF line parses");
@@ -988,6 +1031,10 @@ fn test_resolv_038() {
     assert_eq(resolv_parse("nameserver fe80::1\nnameserver 9.9.9.9\n", 38), 0x09090909,
       "an unusable line does not hide a usable one");
     assert_eq(resolv_parse("search example.com\n", 19), 0, "no nameserver line at all is 0");
+    # 0.6.0: an octet with a leading zero makes the line unusable, not decimal.
+    assert_eq(resolv_parse("nameserver 010.0.0.1\n", 21), RESOLV_UNUSABLE, "a leading-zero address is unusable");
+    assert_eq(resolv_parse("nameserver 010.0.0.1\nnameserver 9.9.9.9\n", 40), 0x09090909,
+      "and the next nameserver line is used");
     assert_eq(resolv_parse("nameserver", 10), RESOLV_UNUSABLE, "a bare nameserver keyword names one");
     return 0;
 }
@@ -1474,7 +1521,7 @@ fn test_tcp_frame() {
 # === TCP read/send loops: one deadline for the whole exchange (0.5.2, P2) ===
 #
 # An AF_UNIX stream socketpair stands in for the connection: taar_tcp_recv /
-# taar_tcp_send are read(2) / write(2), and SO_RCVTIMEO / SO_SNDTIMEO work on it.
+# taar_tcp_send are read(2) / send(2), and SO_RCVTIMEO / SO_SNDTIMEO work on it.
 # Through 0.5.1 each read got the whole timeout afresh, so a peer that dripped
 # bytes held the query open indefinitely.
 fn _tcp_pair(fds): i64 {
@@ -1524,6 +1571,11 @@ fn test_tcp_loops() {
     sys_write(b, "q", 1);
     sys_close(b);
     assert_eq(tcp_read_all(a, &buf, 4, platform_now_us() + 1000000), TCP_ERR_CLOSED, "close mid-message reported");
+
+    # A write to a peer that has gone is -EPIPE, not a SIGPIPE that ends dig
+    # (0.6.0, taar 0.9.0). Nothing in this suite ignores the signal, so a sender
+    # that raises it ends the run here.
+    assert_eq(tcp_send_all(a, "z", 1, platform_now_us() + 1000000), 0 - 32, "send to a closed peer is an error");
     sys_close(a);
     return 0;
 }
@@ -1648,6 +1700,8 @@ fn test_dns_truncated() {
 # Run every test group; exit status is the failure count, clamped below.
 fn main() {
     alloc_init();
+    # First: a heap-allocated buffer is only caught by the run's first write.
+    test_out_buffer_static();
     test_name_buf_contract();
     test_ipv4();
     test_dns_query_build();

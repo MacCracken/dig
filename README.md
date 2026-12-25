@@ -8,7 +8,8 @@ DNS resolver written in [Cyrius](https://github.com/MacCracken/cyrius). Sovereig
 
 ```sh
 $ dig example.com
-; <<>> dig 0.3.6 <<>> example.com
+; <<>> dig 0.6.0 <<>> example.com
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 26183
 ;; QUESTION
 ;example.com.        IN    A
 ;; ANSWER
@@ -47,6 +48,9 @@ cyrius test                            # run [build].test + tests/*.tcyr
 ```
 
 Toolchain pin lives in `cyrius.cyml` (`[package].cyrius`). Don't hardcode it in CI YAML.
+
+Targets: Linux on x86_64, Linux on aarch64 (`--aarch64`; tested under qemu-user), and AGNOS
+(`--agnos`). Any other target, `--win` among them, is a build error: dig has no backend for it.
 
 ## Install
 

@@ -65,16 +65,15 @@ var DNS_RCODE_NOTZONE  = 10;
 # === Limits ===
 var DNS_HEADER_LEN          = 12;
 var DNS_MAX_LABEL_LEN       = 63;     # RFC 1035 §2.3.4
-var DNS_MAX_NAME_LEN        = 255;    # RFC 1035 §2.3.4
+const DNS_MAX_NAME_LEN      = 255;    # RFC 1035 §2.3.4
 
 # Buffer size every dns_decode_name output must have. The contract is a
 # ZERO-MARGIN exact fit — the terminating NUL lands on index 255 of a 256-byte
 # buffer — and through 0.3.7 that was stated only in prose next to thirteen
-# hand-written `var nbuf[256]`. An enum with a literal initializer is required
-# here: cyrius will not take an expression as an array size, so the derivation
-# from DNS_MAX_NAME_LEN cannot be written down. `tests/dig.tcyr` therefore
-# asserts the two agree — that assertion is the only thing coupling them.
-enum DnsNameBuf { DNS_NAME_BUF_LEN = 256; }
+# hand-written `var nbuf[256]`. A const, so it is an array size and is derived
+# from the name limit; through 0.5.2 it was a second literal, which only a test
+# held to the first.
+const DNS_NAME_BUF_LEN      = DNS_MAX_NAME_LEN + 1;
 var DNS_MAX_UDP_PAYLOAD     = 512;    # RFC 1035 §2.3.4 — the pre-EDNS ceiling
 
 # EDNS(0), RFC 6891. `DNS_EDNS_PAYLOAD` is what dig ADVERTISES it can reassemble;

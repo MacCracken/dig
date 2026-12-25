@@ -16,7 +16,7 @@ include "src/tcp.cyr"
 # QRY_NETERR; for the latter the errno is in query_last_err.
 fn _dig_comm_error(server, qr): i64 {
     var ab[24];
-    var an = ipv4_format_to_buf(server, &ab);
+    var an = taar_ipv4_format_to_buf(server, &ab);
     _out_eputs(";; communications error to ");
     _out_ewrite(&ab, an);
     _out_eputs("#53: ");
@@ -120,10 +120,11 @@ fn _dig_print_answers(rx, resp_len, ancount, short): i64 {
 # Program entry: parse argv, pick the resolver, query, print. Returns the exit status (codes above).
 fn main() {
     alloc_init();
-    # A TCP write to a peer that has reset the connection raises SIGPIPE, and
-    # neither taar's sender nor dig's suppresses it: a hostile server could kill
-    # dig with no message and a signal status instead of exit 9. BIND ignores
-    # SIGPIPE too. Output errors are already ignored, so stdout loses nothing.
+    # For stdout and stderr: `dig ... | head -1` may close the pipe before dig has
+    # written, and a write to it must not end the run with a signal status in
+    # place of dig's own. Output errors are ignored, and BIND ignores SIGPIPE too.
+    # Through 0.5.2 this also covered a TCP server that reset the connection;
+    # taar's sender has raised no signal since 0.9.0.
     signal_ignore(SIGPIPE);
 
     # cmdit owns the boilerplate AROUND dig's grammar, not the grammar itself:

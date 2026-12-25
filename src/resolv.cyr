@@ -93,7 +93,7 @@ fn resolv_parse(buf, len): i64 {
                     else { j = _resolv_find_eol(buf, len, i) + 1; i = j; continue; }
                     named = 1;
                     # Extract the address token to a temp NUL-terminated
-                    # buffer ipv4_parse can consume.
+                    # buffer taar_ipv4_parse can consume.
                     var eol = _resolv_find_eol(buf, len, j);
                     # Address ends at first whitespace or eol.
                     var end = j;
@@ -102,7 +102,7 @@ fn resolv_parse(buf, len): i64 {
                         if (ec == 32) { break; }
                         if (ec == 9) { break; }
                         # CR, for a CRLF file. Without this the token is
-                        # "1.1.1.1\r", ipv4_parse rejects it, the line is
+                        # "1.1.1.1\r", taar_ipv4_parse rejects it, the line is
                         # skipped, and with no other nameserver line discovery
                         # silently fell through to 8.8.8.8 — off-box, to a third
                         # party. (glibc has the same CRLF limitation but fails
@@ -123,7 +123,7 @@ fn resolv_parse(buf, len): i64 {
                                 k2 = k2 + 1;
                             }
                             store8(&tmp + tlen, 0);
-                            var addr = ipv4_parse(&tmp);
+                            var addr = taar_ipv4_parse(&tmp);
                             # `> 0`, not `>= 0`. 0 is this function's documented
                             # "nothing found" sentinel and the caller tests
                             # `> 0` — so `nameserver 0.0.0.0` used to "succeed"
